@@ -672,7 +672,7 @@ def build_results_pdf(summary):
     title_style = ParagraphStyle('TitleCenter', parent=styles['Title'], alignment=TA_CENTER, fontSize=16, leading=20, spaceAfter=6)
     notice_style = ParagraphStyle('Notice', parent=styles['Normal'], alignment=TA_CENTER, fontSize=9, leading=12, textColor=colors.HexColor('#A14E00'), spaceAfter=10)
     meta_style = ParagraphStyle('Meta', parent=styles['Normal'], fontSize=9, leading=12, spaceAfter=10)
-    banner = ReportImage(os.path.join(BASE_DIR, "static", "odm-results-report-banner.png"),
+    banner = ReportImage(os.path.join(BASE_DIR, "static", "odm-result-and-tallies-banner.png"),
                          width=165*mm, height=165*mm*139/672)
     banner.hAlign = "CENTER"
     story = [
