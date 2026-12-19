@@ -522,7 +522,17 @@ def build_summary(county='', constituency='', ward='',party_code=''):
     }
 
 
-def build_stream_status(county='', constituency='', ward='', submission_status='all', page=1, page_size=100,party_code=''):
+def stream_license_key(row):
+    area = tuple(
+        re.sub(r'[^a-z0-9]+', '_', str(row.get(field) or '').lower()).strip('_')
+        for field in ('county', 'constituency', 'ward', 'poll_station')
+    )
+    label = re.sub(r'[^a-z0-9]+', ' ', str(row.get('stream') or '').lower()).strip()
+    slot = re.search(r'(?:^| )0*(\d+)$', label)
+    return (*area, str(int(slot[1])) if slot else label)
+
+
+def build_stream_status(county='', constituency='', ward='', submission_status='all', page=1, page_size=100,party_code='',license_status='all'):
     """Fast paginated stream submission view built from local hierarchy + cached live snapshot."""
     geo = load_geo()
     key = (norm(county), norm(constituency), norm(ward))
@@ -542,6 +552,12 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
         )
         if row.get('stream'):
             live_by_stream[skey] = row
+
+    license_rows = snap.get('license_streams')
+    license_by_stream = {stream_license_key(row): row['status'] for row in (license_rows or [])}
+    wanted_license = str(license_status or 'all').strip().lower()
+    if wanted_license not in {'all', 'issued', 'used', 'pending', 'unused', 'not_issued'}:
+        wanted_license = 'all'
 
     wanted = str(submission_status or 'all').strip().lower()
     rows = []
@@ -572,6 +588,14 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
         if wanted == 'not_submitted' and submitted:
             continue
 
+        stream_license = None
+        if license_rows is not None:
+            stream_license = license_by_stream.get(stream_license_key(g), 'not_issued')
+        if wanted_license == 'issued' and stream_license not in {'used', 'pending', 'unused'}:
+            continue
+        if wanted_license not in {'all', 'issued'} and stream_license != wanted_license:
+            continue
+
         rows.append({
             'county': g.get('county_label') or friendly(g.get('county')),
             'constituency': g.get('constituency_label') or friendly(g.get('constituency')),
@@ -579,6 +603,7 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
             'poll_station': friendly(g.get('poll_station')),
             'stream': g.get('stream') or live.get('stream') or '',
             'submission_status': 'CLOSED & SUBMITTED' if submitted else 'NOT YET SUBMITTED',
+            'license_status': stream_license,
             'unaccounted_votes': difference,
             'participants': live.get('participants') if submitted else None,
             'valid_votes': live.get('candidate_selections') if submitted else None,
@@ -614,7 +639,9 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
             'constituency': constituency,
             'ward': ward,
             'submission_status': wanted,
+            'license_status': wanted_license,
         },
+        'license_status_available': license_rows is not None,
         'counts': {
             'expected_streams': len(expected),
             'submitted': submitted_count,
@@ -662,6 +689,7 @@ def api_stream_status():
             request.args.get('submission_status', 'all'),
             request.args.get('page', 1),
             request.args.get('page_size', 100),
+            license_status=request.args.get('license_status', 'all'),
         ))
     except Exception as exc:
         return jsonify({'error': str(exc)}), 503
