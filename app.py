@@ -370,6 +370,16 @@ def fetch_snapshot(force=False,party_code=''):
             raise RuntimeError(f'Voting simulation is temporarily unavailable: {exc}')
 
 
+def unaccounted_vote_count(stream):
+    """Return the shortfall reported by the feed, or derive it from complete totals."""
+    if 'issued_without_counted_vote' in stream:
+        value = stream['issued_without_counted_vote']
+        return None if value is None else max(0, to_int(value))
+    if stream.get('participants') is None or stream.get('candidate_selections') is None:
+        return None
+    return max(0, to_int(stream['participants']) - to_int(stream['candidate_selections']))
+
+
 def build_summary(county='', constituency='', ward='',party_code=''):
     party_code=str(party_code or active_party_code()).upper();snap = fetch_snapshot(party_code=party_code)
     geo = load_geo()
@@ -384,7 +394,7 @@ def build_summary(county='', constituency='', ward='',party_code=''):
     candidate_constituencies = {}
     candidate_wards = {}
     candidate_votes = defaultdict(int)
-    candidate_selections = participants = 0
+    candidate_selections = participants = unaccounted_votes = unknown_discrepancies = 0
     electronic_votes = paper_votes = 0
     vote_split_known = True
     opened = closed = 0
@@ -422,6 +432,11 @@ def build_summary(county='', constituency='', ward='',party_code=''):
                 electronic_votes += to_int(electronic)
                 paper_votes += to_int(paper)
         participants += to_int(row.get('participants'))
+        difference = unaccounted_vote_count(row)
+        if difference is None:
+            unknown_discrepancies += 1
+        else:
+            unaccounted_votes += difference
         names = row.get('candidate_names') or {}
         counties = row.get('candidate_counties') or {}
         constituencies = row.get('candidate_constituencies') or {}
@@ -473,6 +488,8 @@ def build_summary(county='', constituency='', ward='',party_code=''):
             'paper_votes_cast': paper_votes if vote_split_known else None,
             'total_votes_cast': candidate_selections,
             'participants': participants,
+            'unaccounted_votes': unaccounted_votes,
+            'unaccounted_unknown_streams': unknown_discrepancies,
             'turnout_percent': round(participants / registered * 100, 2) if registered else 0,
             'total_votes_not_cast': total_votes_not_cast,
         },
@@ -514,7 +531,7 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
     wanted = str(submission_status or 'all').strip().lower()
     rows = []
     submitted_count = 0
-    not_submitted_count = 0
+    not_submitted_count = discrepancy_count = 0
 
     for skey in expected:
         g = geo['by_stream'].get(skey, {})
@@ -525,11 +542,16 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
         live = live_by_stream.get(status_key, {})
         live_status = str(live.get('status') or '').strip().upper()
         submitted = live_status == 'CLOSED'
+        difference = unaccounted_vote_count(live) if submitted else None
+        has_discrepancy = difference is not None and difference > 0
+        discrepancy_count += int(has_discrepancy)
         if submitted:
             submitted_count += 1
         else:
             not_submitted_count += 1
 
+        if wanted == 'discrepancies' and not has_discrepancy:
+            continue
         if wanted == 'submitted' and not submitted:
             continue
         if wanted == 'not_submitted' and submitted:
@@ -542,6 +564,9 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
             'poll_station': friendly(g.get('poll_station')),
             'stream': g.get('stream') or live.get('stream') or '',
             'submission_status': 'CLOSED & SUBMITTED' if submitted else 'NOT YET SUBMITTED',
+            'unaccounted_votes': difference,
+            'participants': live.get('participants') if submitted else None,
+            'valid_votes': live.get('candidate_selections') if submitted else None,
             'operational_status': live_status if live_status in {'OPEN', 'CLOSED'} else 'NOT STARTED',
             'opened_at': live.get('opened_at') or '',
             'closed_at': live.get('closed_at') or '',
@@ -579,6 +604,7 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
             'expected_streams': len(expected),
             'submitted': submitted_count,
             'not_submitted': not_submitted_count,
+            'discrepancies': discrepancy_count,
             'filtered': total_filtered,
         },
         'page': page,
