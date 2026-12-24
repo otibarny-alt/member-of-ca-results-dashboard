@@ -204,13 +204,23 @@ def candidate_ward(record):
     return ''
 
 
+def explicit_results_party(value):
+    code = str(value or '').strip().upper()
+    return code if code in ('ODM', 'UDA') else ''
+
+
+def results_party_args():
+    code = explicit_results_party(request.args.get('party_code'))
+    return {'party_code': code} if code else {}
+
+
 def login_required(fn):
     @wraps(fn)
     def wrapped(*args, **kwargs):
         if AUTH_USERNAME and AUTH_PASSWORD_HASH and not session.get('dashboard_user'):
             if request.path.startswith('/api/'):
                 return jsonify({'error': 'Authentication required.'}), 401
-            return redirect(url_for('login'))
+            return redirect(url_for('login', **results_party_args()))
         return fn(*args, **kwargs)
     return wrapped
 
@@ -218,13 +228,13 @@ def login_required(fn):
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if not AUTH_USERNAME or not AUTH_PASSWORD_HASH:
-        return redirect(url_for('index'))
+        return redirect(url_for('index', **results_party_args()))
     if request.method == 'POST':
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         if username == AUTH_USERNAME and check_password_hash(AUTH_PASSWORD_HASH, password):
             session['dashboard_user'] = username
-            return redirect(url_for('index'))
+            return redirect(url_for('index', **results_party_args()))
         flash('Invalid username or password.', 'error')
     return render_template('login.html')
 
@@ -232,7 +242,7 @@ def login():
 @app.get('/logout')
 def logout():
     session.clear()
-    return redirect(url_for('login'))
+    return redirect(url_for('login', **results_party_args()))
 
 
 def load_geo():
@@ -660,7 +670,8 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
 @app.get('/')
 @login_required
 def index():
-    return render_template('index.html', auth_enabled=bool(AUTH_USERNAME and AUTH_PASSWORD_HASH))
+    return render_template('index.html', auth_enabled=bool(AUTH_USERNAME and AUTH_PASSWORD_HASH),
+                           results_party=explicit_results_party(request.args.get('party_code')))
 
 
 @app.get('/api/summary')
@@ -670,7 +681,8 @@ def api_summary():
     if not county:
         return jsonify({'error': 'Select a county before loading results. National presentation is disabled for performance.'}), 400
     try:
-        return jsonify(build_summary(county, request.args.get('constituency', ''), request.args.get('ward', '')))
+        return jsonify(build_summary(county, request.args.get('constituency', ''), request.args.get('ward', ''),
+                                          explicit_results_party(request.args.get('party_code'))))
     except Exception as exc:
         return jsonify({'error': str(exc)}), 503
 
@@ -689,6 +701,7 @@ def api_stream_status():
             request.args.get('submission_status', 'all'),
             request.args.get('page', 1),
             request.args.get('page_size', 100),
+            party_code=explicit_results_party(request.args.get('party_code')),
             license_status=request.args.get('license_status', 'all'),
         ))
     except Exception as exc:
@@ -817,7 +830,8 @@ def api_email_results():
         recipient = str(payload.get('recipient') or '').strip()
         if not valid_email(recipient):
             return jsonify({'error': 'Enter a valid recipient email address.'}), 400
-        summary = build_summary(payload.get('county',''), payload.get('constituency',''), payload.get('ward',''))
+        summary = build_summary(payload.get('county',''), payload.get('constituency',''), payload.get('ward',''),
+                                explicit_results_party(payload.get('party_code')))
         pdf_bytes = build_results_pdf(summary)
         send_results_email(recipient, pdf_bytes, summary)
         return jsonify({'ok': True, 'message': f'Results PDF emailed to {recipient}.'})
@@ -854,7 +868,7 @@ def api_wards():
 @login_required
 def api_refresh():
     try:
-        fetch_snapshot(force=True)
+        fetch_snapshot(force=True, party_code=explicit_results_party(request.args.get('party_code')))
         return jsonify({'success': True})
     except Exception as exc:
         return jsonify({'success': False, 'error': str(exc)}), 503
