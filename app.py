@@ -26,6 +26,8 @@ app.secret_key = os.getenv('FLASK_SECRET_KEY', 'CHANGE-ME')
 
 SIMULATION_BASE_URL = os.getenv('SIMULATION_BASE_URL', '').rstrip('/')
 SIMULATION_DASHBOARD_API_KEY = os.getenv('SIMULATION_DASHBOARD_API_KEY', '').strip()
+UDA_SIMULATION_BASE_URL = 'https://uda-voting-system.onrender.com'
+UDA_SIMULATION_DASHBOARD_API_KEY = os.getenv('UDA_SIMULATION_DASHBOARD_API_KEY', '').strip()
 SIMULATION_DASHBOARD_PATH = os.getenv('SIMULATION_DASHBOARD_PATH', '/api/dashboard/mca').strip() or '/api/dashboard/mca'
 COUNTY_MAIN_FILENAME = os.getenv('COUNTY_MAIN_FILENAME', 'county_main.csv').strip()
 AGENTS_LOGIN_FILENAME = os.getenv('AGENTS_LOGIN_FILENAME', 'agents_login.csv').strip()
@@ -97,7 +99,16 @@ def active_party_code():
     except Exception: code='ODM'
     return code if code in {'ODM','UDA'} else 'ODM'
 
-def membership_registered(snapshot, county='', constituency='', ward='', poll_station=''):
+def dashboard_upstream(party_code):
+    if party_code == 'UDA':
+        if not UDA_SIMULATION_DASHBOARD_API_KEY:
+            raise RuntimeError('UDA_SIMULATION_DASHBOARD_API_KEY is not configured.')
+        return UDA_SIMULATION_BASE_URL, UDA_SIMULATION_DASHBOARD_API_KEY
+    return SIMULATION_BASE_URL, SIMULATION_DASHBOARD_API_KEY
+
+
+def membership_registered(snapshot, county='', constituency='', ward='', poll_station='', *, party_code):
+    base_url, api_key = dashboard_upstream(party_code)
     def authoritative_count(selected_constituency='', selected_ward='', selected_station=''):
         params = {
             'county': friendly(county),
@@ -105,7 +116,7 @@ def membership_registered(snapshot, county='', constituency='', ward='', poll_st
             'ward': friendly(selected_ward),
             'polling_station': friendly(selected_station),
         }
-        cache_key = tuple(norm(params[k]) for k in ('county', 'constituency', 'ward', 'polling_station'))
+        cache_key = (party_code,) + tuple(norm(params[k]) for k in ('county', 'constituency', 'ward', 'polling_station'))
         now = time.time()
         with _voter_count_cache_lock:
             cached = _voter_count_cache.get(cache_key)
@@ -113,21 +124,23 @@ def membership_registered(snapshot, county='', constituency='', ward='', poll_st
             return cached['count']
 
         last_error = None
-        for attempt in range(3):
+        for attempt in range(1 if party_code == 'UDA' else 3):
             try:
                 response = _http.get(
-                    SIMULATION_BASE_URL.rstrip('/') + '/api/voters-register/count',
+                    base_url + '/api/voters-register/count',
                     params=params,
                     headers={
-                        'X-Dashboard-Key': SIMULATION_DASHBOARD_API_KEY,
+                        'X-Dashboard-Key': api_key,
                         'Accept': 'application/json',
                     },
-                    timeout=(5, 120),
+                    timeout=(3, 45) if party_code == 'UDA' else (5, 120),
                 )
                 if response.status_code == 200:
                     payload = response.json()
                     if not payload.get('ok'):
                         raise RuntimeError(payload.get('error') or 'Voters Register count failed.')
+                    if party_code == 'UDA' and payload.get('source') != 'postgresql_uda_master_register':
+                        raise RuntimeError('UDA master register source could not be verified. Deploy the UDA voting service patch.')
                     count = to_int(payload.get('registered_voters'))
                     with _voter_count_cache_lock:
                         _voter_count_cache[cache_key] = {'count': count, 'at': time.time()}
@@ -139,7 +152,7 @@ def membership_registered(snapshot, county='', constituency='', ward='', poll_st
                     break
             except Exception as exc:
                 last_error = exc
-            if attempt < 2:
+            if party_code != 'UDA' and attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
 
         if cached:
@@ -148,7 +161,7 @@ def membership_registered(snapshot, county='', constituency='', ward='', poll_st
         raise last_error or RuntimeError('Voters Register count service did not respond.')
 
     try:
-        if constituency or ward or poll_station:
+        if party_code == 'UDA' or constituency or ward or poll_station:
             return authoritative_count(constituency, ward, poll_station)
 
         constituency_rows = list(
@@ -204,23 +217,13 @@ def candidate_ward(record):
     return ''
 
 
-def explicit_results_party(value):
-    code = str(value or '').strip().upper()
-    return code if code in ('ODM', 'UDA') else ''
-
-
-def results_party_args():
-    code = explicit_results_party(request.args.get('party_code'))
-    return {'party_code': code} if code else {}
-
-
 def login_required(fn):
     @wraps(fn)
     def wrapped(*args, **kwargs):
         if AUTH_USERNAME and AUTH_PASSWORD_HASH and not session.get('dashboard_user'):
             if request.path.startswith('/api/'):
                 return jsonify({'error': 'Authentication required.'}), 401
-            return redirect(url_for('login', **results_party_args()))
+            return redirect(url_for('login', party_code=request.args.get('party_code') or None))
         return fn(*args, **kwargs)
     return wrapped
 
@@ -228,13 +231,13 @@ def login_required(fn):
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if not AUTH_USERNAME or not AUTH_PASSWORD_HASH:
-        return redirect(url_for('index', **results_party_args()))
+        return redirect(url_for('index', party_code=request.args.get('party_code') or None))
     if request.method == 'POST':
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         if username == AUTH_USERNAME and check_password_hash(AUTH_PASSWORD_HASH, password):
             session['dashboard_user'] = username
-            return redirect(url_for('index', **results_party_args()))
+            return redirect(url_for('index', party_code=request.args.get('party_code') or None))
         flash('Invalid username or password.', 'error')
     return render_template('login.html')
 
@@ -242,7 +245,7 @@ def login():
 @app.get('/logout')
 def logout():
     session.clear()
-    return redirect(url_for('login', **results_party_args()))
+    return redirect(url_for('login'))
 
 
 def load_geo():
@@ -335,7 +338,10 @@ def load_registered():
     return idx
 
 
+_dashboard_path = None
+
 def fetch_snapshot(force=False,party_code=''):
+    global _dashboard_path
     party_code=str(party_code or active_party_code()).upper()
     now = time.time()
     if not force and _cache['snapshot'] is not None and _cache.get('party_code')==party_code and now - _cache['snapshot_at'] < CACHE_SECONDS:
@@ -345,29 +351,39 @@ def fetch_snapshot(force=False,party_code=''):
         now = time.time()
         if not force and _cache['snapshot'] is not None and _cache.get('party_code')==party_code and now - _cache['snapshot_at'] < CACHE_SECONDS:
             return _cache['snapshot']
-        if not SIMULATION_BASE_URL or not SIMULATION_DASHBOARD_API_KEY:
+        base_url, api_key = dashboard_upstream(party_code)
+        if not base_url or not api_key:
             raise RuntimeError('Simulation dashboard connection is not configured.')
         try:
             paths = []
-            for path in (SIMULATION_DASHBOARD_PATH, '/api/dashboard/mca', '/api/dashboard/member-county-assembly'):
-                path = '/' + str(path or '').lstrip('/')
-                if path not in paths:
-                    paths.append(path)
+            for path in (
+                SIMULATION_DASHBOARD_PATH if party_code != 'UDA' else '',
+                _dashboard_path if party_code != 'UDA' else '',
+                '/api/dashboard/mca',
+            ):
+                if path and path not in paths:
+                    paths.append(path if path.startswith('/') else '/' + path)
             errors = []
             data = None
+            if party_code == 'UDA':
+                paths = ['/api/dashboard/mca']
             for path in paths:
                 r = _http.get(
-                    f'{SIMULATION_BASE_URL}{path}',
+                    f'{base_url}{path}',
                     params={'party_code':party_code},
-                    headers={'X-Dashboard-Key': SIMULATION_DASHBOARD_API_KEY},
-                    timeout=(3.0, UPSTREAM_TIMEOUT_SECONDS),
+                    headers={'X-Dashboard-Key': api_key},
+                    timeout=(3, 12) if party_code == 'UDA' else (3.0, UPSTREAM_TIMEOUT_SECONDS),
                 )
                 if r.ok:
                     data = r.json()
+                    if party_code == 'UDA' and (data.get('source') != 'uda_certified_closing_reports' or data.get('party_code') != 'UDA'):
+                        raise RuntimeError('UDA closing report source could not be verified. Deploy the UDA voting service patch.')
+                    if party_code != 'UDA':
+                        _dashboard_path = path
                     break
                 errors.append(f'{path}: HTTP {r.status_code}')
             if data is None:
-                raise RuntimeError('MCA simulation API unavailable (' + '; '.join(errors) + ')')
+                raise RuntimeError('Women Representative simulation API unavailable (' + '; '.join(errors) + ')')
             _cache['snapshot'] = data
             _cache['party_code'] = party_code
             _cache['snapshot_at'] = time.time()
@@ -474,10 +490,15 @@ def build_summary(county='', constituency='', ward='',party_code=''):
         t = row.get('closed_at') or row.get('opened_at') or ''
         if t > last_updated: last_updated = t
 
-    registered = membership_registered(snap, county, constituency, ward)
+    try:
+        registered = membership_registered(snap, county, constituency, ward, party_code=party_code)
+    except RuntimeError:
+        if party_code != "UDA":
+            raise
+        registered = None
     expected_count = len(expected)
     not_started = max(0, expected_count - opened)
-    total_votes_not_cast = max(0, registered - participants)
+    total_votes_not_cast = max(0, registered - participants) if registered is not None else None
 
     candidates = []
     for cid in set(candidate_names) | set(candidate_votes):
@@ -667,11 +688,31 @@ def build_stream_status(county='', constituency='', ward='', submission_status='
     }
 
 
+def requested_results_party(value=None):
+    party = str(value or request.args.get('party_code') or '').strip().upper()
+    return party if party in ('ODM', 'UDA') else active_party_code()
+
+
 @app.get('/')
 @login_required
 def index():
-    return render_template('index.html', auth_enabled=bool(AUTH_USERNAME and AUTH_PASSWORD_HASH),
-                           results_party=explicit_results_party(request.args.get('party_code')))
+    return render_template('index.html', auth_enabled=bool(AUTH_USERNAME and AUTH_PASSWORD_HASH), results_party=requested_results_party())
+
+
+@app.get('/api/uda-registered-voters')
+@login_required
+def api_uda_registered_voters():
+    county = request.args.get('county', '').strip()
+    if not county:
+        return jsonify({'error': 'Select a county before loading the UDA voter count.'}), 400
+    try:
+        registered = membership_registered(
+            None, county, request.args.get('constituency', ''),
+            request.args.get('ward', ''), party_code='UDA'
+        )
+        return jsonify({'registered_voters': registered})
+    except RuntimeError:
+        return jsonify({'error': 'UDA master voter count unavailable'}), 503
 
 
 @app.get('/api/summary')
@@ -681,8 +722,7 @@ def api_summary():
     if not county:
         return jsonify({'error': 'Select a county before loading results. National presentation is disabled for performance.'}), 400
     try:
-        return jsonify(build_summary(county, request.args.get('constituency', ''), request.args.get('ward', ''),
-                                          explicit_results_party(request.args.get('party_code'))))
+        return jsonify(build_summary(county, request.args.get('constituency', ''), request.args.get('ward', ''), requested_results_party()))
     except Exception as exc:
         return jsonify({'error': str(exc)}), 503
 
@@ -701,7 +741,7 @@ def api_stream_status():
             request.args.get('submission_status', 'all'),
             request.args.get('page', 1),
             request.args.get('page_size', 100),
-            party_code=explicit_results_party(request.args.get('party_code')),
+            party_code=requested_results_party(),
             license_status=request.args.get('license_status', 'all'),
         ))
     except Exception as exc:
@@ -830,8 +870,7 @@ def api_email_results():
         recipient = str(payload.get('recipient') or '').strip()
         if not valid_email(recipient):
             return jsonify({'error': 'Enter a valid recipient email address.'}), 400
-        summary = build_summary(payload.get('county',''), payload.get('constituency',''), payload.get('ward',''),
-                                explicit_results_party(payload.get('party_code')))
+        summary = build_summary(payload.get('county',''), payload.get('constituency',''), payload.get('ward',''), requested_results_party(payload.get('party_code')))
         pdf_bytes = build_results_pdf(summary)
         send_results_email(recipient, pdf_bytes, summary)
         return jsonify({'ok': True, 'message': f'Results PDF emailed to {recipient}.'})
@@ -868,7 +907,7 @@ def api_wards():
 @login_required
 def api_refresh():
     try:
-        fetch_snapshot(force=True, party_code=explicit_results_party(request.args.get('party_code')))
+        fetch_snapshot(force=True, party_code=requested_results_party())
         return jsonify({'success': True})
     except Exception as exc:
         return jsonify({'success': False, 'error': str(exc)}), 503

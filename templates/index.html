@@ -101,7 +101,7 @@ function render(d){
  for (const key of ['issued', 'used', 'pending', 'unused']) {
   $('license-'+key).textContent = d.licenses == null ? 'Unavailable' : fmt(d.licenses[key]);
  }
- $('registered').textContent=fmt(d.totals.registered_voters);$('cast').textContent=fmt(d.totals.total_votes_cast);
+ if(resultsParty==='UDA' && d.totals.registered_voters!=null){showUdaVoterCount(query(),d.totals.registered_voters);}else if(resultsParty!=='UDA'){$('registered').textContent=d.totals.registered_voters==null?'Unavailable':fmt(d.totals.registered_voters);}$('cast').textContent=fmt(d.totals.total_votes_cast);
  for (const [id, key] of [['electronicCast', 'electronic_votes_cast'], ['paperCast', 'paper_votes_cast']]) {
   $(id).textContent = d.totals[key] == null ? 'Unavailable' : fmt(d.totals[key]);
  }
@@ -129,7 +129,39 @@ function renderStreamStatus(d){
 }
 async function loadStreamStatus(page=1){if(!$('county').value){$('streamStatusBody').innerHTML='<tr><td colspan="13">Select a county to load stream results.</td></tr>';return}if(streamBusy)return;streamBusy=true;try{renderStreamStatus(await getJSON('/api/stream-status'+streamQuery(page),{cache:'no-store'}))}catch(e){$('streamStatusBody').innerHTML='<tr><td colspan="13">'+e.message+'</td></tr>'}finally{streamBusy=false}}
 
-async function loadSummary(){if(!$('county').value){$('status').textContent='Select a county, then choose Apply Filters. National presentation is disabled for performance.';return}if(busy)return;busy=true;$('status').textContent='Loading live member of county assembly nomination results for the selected county…';try{render(await getJSON('/api/summary'+query(),{cache:'no-store'}))}catch(e){$('status').textContent=e.message+' — automatic retry will continue.'}finally{busy=false}}
+const udaVoterCounts = new Map();
+const udaVoterCountRequests = new Set();
+
+function showUdaVoterCount(filters, value){
+ udaVoterCounts.set(filters,value);
+ if(query()!==filters)return;
+ const count=$('registered');
+ count.textContent=fmt(value);
+ count.title='UDA master voters register';
+}
+
+async function loadUdaVoterCount(filters){
+ const count=$('registered');
+ if(udaVoterCounts.has(filters)){
+  showUdaVoterCount(filters,udaVoterCounts.get(filters));
+ }else{
+  count.textContent='…';
+  count.title='Loading UDA master voter count';
+ }
+ if(udaVoterCountRequests.has(filters))return;
+ udaVoterCountRequests.add(filters);
+ try{
+  const data=await getJSON('/api/uda-registered-voters'+filters,{cache:'no-store'});
+  showUdaVoterCount(filters,data.registered_voters);
+ }catch(error){
+  if(query()!==filters || udaVoterCounts.has(filters))return;
+  count.textContent='Unavailable';
+  count.title=error.message;
+ }finally{
+  udaVoterCountRequests.delete(filters);
+ }
+}
+async function loadSummary(){if(!$('county').value){$('status').textContent='Select a county, then choose Apply Filters. National presentation is disabled for performance.';return}if(busy)return;busy=true;const filters=query();if(resultsParty==='UDA')loadUdaVoterCount(filters);$('status').textContent='Loading live member of county assembly nomination results for the selected county…';try{const summary=await getJSON('/api/summary'+filters,{cache:'no-store'});if(query()===filters)render(summary)}catch(e){$('status').textContent=e.message+' — automatic retry will continue.'}finally{busy=false}}
 $('printResultsBtn').addEventListener('click',()=>{
   const c=$('county').selectedOptions[0]?.text||'All Counties', k=$('constituency').selectedOptions[0]?.text||'All Constituencies', w=$('ward').selectedOptions[0]?.text||'All Wards';
   const table=$('mcaResultsCard').querySelector('table').outerHTML;
@@ -152,7 +184,7 @@ $('emailResultsBtn').addEventListener('click',async()=>{
     alert(d.message||'Results PDF emailed successfully.');
   }catch(e){alert('Email failed: '+e.message)}finally{btn.disabled=false;btn.textContent=oldText}
 });
-$('county').addEventListener('change',loadConstituencies);$('constituency').addEventListener('change',loadWards);$('applyBtn').addEventListener('click',async()=>{streamPage=1;await loadSummary();loadStreamStatus(1)});$('applyStreamStatusBtn').addEventListener('click',()=>{streamPage=1;loadStreamStatus(1)});$('streamLicenseStatus').addEventListener('change',()=>{streamPage=1;loadStreamStatus(1)});$('submissionStatus').addEventListener('change',()=>{streamPage=1;loadStreamStatus(1)});$('streamFirstBtn').addEventListener('click',()=>{if(streamPage>1)loadStreamStatus(1)});$('streamLastBtn').addEventListener('click',()=>{if(streamPage<streamTotalPages)loadStreamStatus(streamTotalPages)});$('streamPrevBtn').addEventListener('click',()=>{if(streamPage>1)loadStreamStatus(streamPage-1)});$('streamNextBtn').addEventListener('click',()=>{if(streamPage<streamTotalPages)loadStreamStatus(streamPage+1)});$('refreshBtn').addEventListener('click',async()=>{if(!$('county').value){$('status').textContent='Select a county before refreshing results.';return}if(busy)return;$('status').textContent='Refreshing upstream snapshot…';try{await getJSON('/api/refresh',{method:'POST'});await loadSummary();loadStreamStatus(streamPage)}catch(e){$('status').textContent=e.message}});
+$('county').addEventListener('change',loadConstituencies);$('constituency').addEventListener('change',loadWards);$('applyBtn').addEventListener('click',async()=>{streamPage=1;await loadSummary();loadStreamStatus(1)});$('applyStreamStatusBtn').addEventListener('click',()=>{streamPage=1;loadStreamStatus(1)});$('streamLicenseStatus').addEventListener('change',()=>{streamPage=1;loadStreamStatus(1)});$('submissionStatus').addEventListener('change',()=>{streamPage=1;loadStreamStatus(1)});$('streamFirstBtn').addEventListener('click',()=>{if(streamPage>1)loadStreamStatus(1)});$('streamLastBtn').addEventListener('click',()=>{if(streamPage<streamTotalPages)loadStreamStatus(streamTotalPages)});$('streamPrevBtn').addEventListener('click',()=>{if(streamPage>1)loadStreamStatus(streamPage-1)});$('streamNextBtn').addEventListener('click',()=>{if(streamPage<streamTotalPages)loadStreamStatus(streamPage+1)});$('refreshBtn').addEventListener('click',async()=>{if(!$('county').value){$('status').textContent='Select a county before refreshing results.';return}if(busy)return;$('status').textContent='Refreshing upstream snapshot…';try{await getJSON('/api/refresh'+query(),{method:'POST'});await loadSummary();loadStreamStatus(streamPage)}catch(e){$('status').textContent=e.message}});
 (async()=>{await loadLocations();$('status').textContent='Select a county, then choose Apply Filters. National presentation is disabled for performance.';$('streamStatusBody').innerHTML='<tr><td colspan="13">Select a county to load stream results.</td></tr>';setInterval(()=>{if($('county').value)loadSummary()},15000);setInterval(()=>{if($('county').value)loadStreamStatus(streamPage)},30000)})();
 </script>
 </body></html>
