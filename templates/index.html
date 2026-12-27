@@ -20,9 +20,10 @@
 .uda-dashboard-logo{display:block;flex:none;width:clamp(2.25rem,6vw,3.25rem);height:auto}
 .uda-dashboard-text{min-width:0;overflow-wrap:anywhere}
 </style>
+<style>.odm-results-heading{display:flex;align-items:center;gap:clamp(10px,2vw,18px);min-width:0}.odm-results-heading>.dashboard-odm-logo{display:block;flex:none;width:clamp(60px,9vw,88px);height:auto;object-fit:contain}.odm-results-heading-text{min-width:0;overflow-wrap:anywhere}</style>
 </head>
 <body>
-<div class="header"><div class="title{% if results_party == 'UDA' %} uda-dashboard-title{% endif %}">{% if results_party == 'UDA' %}<img class="uda-dashboard-logo" src="{{ url_for('static', filename='uda-dashboard-logo.webp') }}" alt="United Democratic Alliance"><div class="uda-dashboard-text">{% endif %}<h1 class="dashboard-heading">{% if results_party != 'UDA' %}<img class="dashboard-odm-logo" src="{{ url_for('static', filename='odm-dashboard-logo.webp') }}" alt="ODM" width="52" height="52">{% endif %}<span>2027 {% if results_party == 'UDA' %}UDA {% endif %}Member of County Assembly Nomination Results Dashboard</span></h1><p>Live TRAINING / SIMULATION results — non-binding</p>{% if results_party == 'UDA' %}</div>{% endif %}</div><div>{% if auth_enabled %}<a href="/logout">Logout</a>{% endif %}</div></div>
+<div class="header"><div class="title{% if results_party == 'UDA' %} uda-dashboard-title{% else %} odm-results-heading{% endif %}">{% if results_party == 'UDA' %}<img class="uda-dashboard-logo" src="{{ url_for('static', filename='uda-dashboard-logo.webp') }}" alt="United Democratic Alliance"><div class="uda-dashboard-text">{% else %}<img class="dashboard-odm-logo" src="{{ url_for('static', filename='odm-dashboard-logo.webp') }}" alt="Orange Democratic Movement" width="88" height="88"><div class="odm-results-heading-text">{% endif %}<h1 class="dashboard-heading"><span>2027 {% if results_party == 'UDA' %}UDA {% endif %}Member of County Assembly Nomination Results Dashboard</span></h1><p>Live TRAINING / SIMULATION results — non-binding</p></div></div><div>{% if auth_enabled %}<a href="/logout">Logout</a>{% endif %}</div></div>
 <div class="wrap">
  <div class="controls">
   <span class="badge">TRAINING / SIMULATION ONLY</span>
