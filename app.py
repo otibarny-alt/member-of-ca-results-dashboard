@@ -366,24 +366,30 @@ def fetch_snapshot(force=False,party_code=''):
             errors = []
             data = None
             if party_code == 'UDA':
-                paths = ['/api/dashboard/mca']
+                paths = ['/api/dashboard/mca', '/api/dashboard/member-county-assembly']
             for path in paths:
-                r = _http.get(
-                    f'{base_url}{path}',
-                    params={'party_code':party_code},
-                    headers={'X-Dashboard-Key': api_key},
-                    timeout=(3, 12) if party_code == 'UDA' else (3.0, UPSTREAM_TIMEOUT_SECONDS),
-                )
+                try:
+                    r = _http.get(
+                        f'{base_url}{path}',
+                        params={'party_code': party_code},
+                        headers={'X-Dashboard-Key': api_key},
+                        timeout=(3, 8) if party_code == 'UDA' else (3.0, UPSTREAM_TIMEOUT_SECONDS),
+                    )
+                except requests.RequestException as exc:
+                    if party_code != 'UDA':
+                        raise
+                    errors.append(f'{path}: {type(exc).__name__}')
+                    continue
                 if r.ok:
                     data = r.json()
-                    if party_code == 'UDA' and (data.get('source') != 'uda_certified_closing_reports' or data.get('party_code') != 'UDA'):
-                        raise RuntimeError('UDA closing report source could not be verified. Deploy the UDA voting service patch.')
+                    if party_code == 'UDA' and (data.get('source') != 'uda_certified_closing_reports' or data.get('party_code') != 'UDA' or data.get('election') != 'mca'):
+                        raise RuntimeError('UDA certified feed returned the wrong party, contest, or result source.')
                     if party_code != 'UDA':
                         _dashboard_path = path
                     break
                 errors.append(f'{path}: HTTP {r.status_code}')
             if data is None:
-                raise RuntimeError('Women Representative simulation API unavailable (' + '; '.join(errors) + ')')
+                raise RuntimeError('MCA results API unavailable (' + '; '.join(errors) + ')')
             _cache['snapshot'] = data
             _cache['party_code'] = party_code
             _cache['snapshot_at'] = time.time()
@@ -391,7 +397,7 @@ def fetch_snapshot(force=False,party_code=''):
             return data
         except Exception as exc:
             _cache['last_error'] = str(exc)
-            if _cache['snapshot'] is not None and _cache.get('party_code')==party_code:
+            if not force and _cache['snapshot'] is not None and _cache.get('party_code')==party_code:
                 return _cache['snapshot']
             raise RuntimeError(f'Voting simulation is temporarily unavailable: {exc}')
 
